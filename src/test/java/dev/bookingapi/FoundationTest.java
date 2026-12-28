@@ -2,23 +2,18 @@ package dev.bookingapi;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import dev.bookingapi.tenant.TenantService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
-import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.client.RestTestClient;
 import org.slf4j.LoggerFactory;
 
-@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
-@AutoConfigureRestTestClient
-@Import(TestcontainersConfig.class)
+@IntegrationTest
 @ExtendWith(OutputCaptureExtension.class)
 class FoundationTest {
 
@@ -27,6 +22,9 @@ class FoundationTest {
 
     @Autowired
     JdbcTemplate jdbc;
+
+    @Autowired
+    TenantService tenants;
 
     @Test
     void healthIsUp() {
@@ -49,7 +47,7 @@ class FoundationTest {
 
     @Test
     void errorsUseProblemDetails() {
-        client.get().uri("/no-such-path").exchange()
+        client.get().uri("/api/v1/no-such-path").header("X-API-Key", tenants.create("Foundation")).exchange()
                 .expectStatus().isNotFound()
                 .expectHeader().contentType(MediaType.APPLICATION_PROBLEM_JSON)
                 .expectBody().jsonPath("$.status").isEqualTo(404);
