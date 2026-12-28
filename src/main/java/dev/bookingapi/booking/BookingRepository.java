@@ -18,10 +18,15 @@ interface BookingRepository extends Repository<Booking, UUID> {
 
     Optional<Booking> findByTenantIdAndIdempotencyKey(UUID tenantId, String idempotencyKey);
 
-    @Query("""
-            select b from Booking b
-            where b.tenantId = :tenantId and b.resourceId = :resourceId and b.status <> CANCELLED
-              and b.startsAt < :end and b.endsAt > :start""")
+    /**
+     * Native, because JPQL has no range overlap operator. The range and the status condition must stay the same
+     * as in the booking_no_overlap constraint, or PostgreSQL reads the resource's whole history instead of its index.
+     */
+    @Query(nativeQuery = true, value = """
+            select * from booking
+            where tenant_id = :tenantId and resource_id = :resourceId and status <> 'CANCELLED'
+              and tstzrange(starts_at, ends_at, '[)')
+                  && tstzrange(cast(:start as timestamptz), cast(:end as timestamptz), '[)')""")
     List<Booking> findActiveBetween(UUID tenantId, UUID resourceId, Instant start, Instant end);
 
     List<Booking> findByTenantIdAndStartsAtBetweenOrderByStartsAtAscIdAsc(UUID tenantId, Instant from, Instant to);

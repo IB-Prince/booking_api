@@ -18,13 +18,17 @@ import java.time.ZoneOffset;
 import java.time.temporal.TemporalAdjusters;
 import java.time.zone.ZoneOffsetTransition;
 import java.util.List;
+import java.util.UUID;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.client.RestTestClient;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @IntegrationTest
 class SlotApiTest {
@@ -38,6 +42,15 @@ class SlotApiTest {
 
     @Autowired
     TenantService tenants;
+
+    @Autowired
+    BookingService service;
+
+    @Autowired
+    JdbcTemplate jdbc;
+
+    @Autowired
+    PlatformTransactionManager transactions;
 
     Api clinic;
 
@@ -73,6 +86,32 @@ class SlotApiTest {
         String doctor = resource("UTC", 30, window(MONDAY, "09:00", "11:00"));
         book(doctor, slot("09:45", "10:15"));
         assertThat(slots(doctor, MONDAY).slots()).containsExactly(slot("09:00", "09:30"), slot("10:30", "11:00"));
+    }
+
+    /** One transaction throughout, because PostgreSQL counts the rows read per connection. Rolled back at the end. */
+    @Test
+    void oldBookingsAreNotReadToFindFreeSlots() {
+        String doctor = resource("UTC", 30, window(MONDAY, "09:00", "10:30"));
+        book(doctor, slot("09:30", "10:00"));
+        UUID id = UUID.fromString(doctor.substring(doctor.lastIndexOf('/') + 1));
+        UUID tenant = jdbc.queryForObject("select tenant_id from resource where id = ?", UUID.class, id);
+
+        new TransactionTemplate(transactions).executeWithoutResult(transaction -> {
+            transaction.setRollbackOnly();
+            jdbc.update("""
+                    insert into booking (id, tenant_id, resource_id, starts_at, ends_at, status, customer_name, customer_contact)
+                    select gen_random_uuid(), ?, ?, day, day + interval '30 minutes', 'CONFIRMED', 'A', 'B'
+                    from generate_series(now() - interval '5000 hours', now() - interval '1 hour', interval '1 hour') day""",
+                    tenant, id);
+            jdbc.execute("analyze booking");
+
+            long before = bookingRowsRead();
+            List<Slot> free = service.freeSlots(tenant, id, MONDAY).slots();
+            long read = bookingRowsRead() - before;
+
+            assertThat(free).containsExactly(slot("09:00", "09:30"), slot("10:00", "10:30"));
+            assertThat(read).isBetween(1L, 50L);
+        });
     }
 
     @Test
@@ -151,6 +190,11 @@ class SlotApiTest {
         String doctor = resource("UTC", 30, window(MONDAY, "09:00", "10:00"));
         var salon = new Api(client, tenants.create("Slot test salon"));
         expectProblem(salon.get(doctor + "/slots?date=" + MONDAY), 404, "Resource not found");
+    }
+
+    private long bookingRowsRead() {
+        return jdbc.queryForObject("""
+                select seq_tup_read + idx_tup_fetch from pg_stat_xact_user_tables where relname = 'booking'""", Long.class);
     }
 
     private void everySlotCanBeBooked(String resource, LocalDate date) {
