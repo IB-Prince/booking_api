@@ -23,6 +23,8 @@ import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.temporal.TemporalAdjusters;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -96,35 +98,12 @@ class BookingApiTest {
 
     @Test
     void oneHundredSimultaneousRequestsForOneSlotGiveOneBooking() throws Exception {
-        int requests = 100;
-        var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + BOOKINGS))
-                .header("X-API-Key", clinic.key()).header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(booking("10:00", "10:30"))).build();
-        var ready = new CountDownLatch(requests);
-        var go = new CountDownLatch(1);
-        var responses = new ArrayList<Future<HttpResponse<String>>>();
+        var results = sendAtOnce(Collections.nCopies(100, request(booking("10:00", "10:30"), null)));
 
-        try (var http = HttpClient.newHttpClient(); var threads = Executors.newVirtualThreadPerTaskExecutor()) {
-            for (int i = 0; i < requests; i++) {
-                responses.add(threads.submit(() -> {
-                    ready.countDown();
-                    go.await();
-                    return http.send(request, HttpResponse.BodyHandlers.ofString());
-                }));
-            }
-            ready.await();
-            go.countDown();
-        }
-
-        var results = new ArrayList<HttpResponse<String>>();
-        for (var response : responses) {
-            results.add(response.get());
-        }
-        assertThat(results.stream().collect(groupingBy(HttpResponse::statusCode, counting())))
+        assertThat(statusCounts(results))
                 .isEqualTo(Map.of(201, 1L, 409, 99L));
         assertThat(results).filteredOn(r -> r.statusCode() == 409).allMatch(r -> r.body().contains(TAKEN));
-        assertThat(jdbc.queryForObject("select count(*) from booking where resource_id = ?::uuid",
-                Integer.class, doctorId)).isEqualTo(1);
+        assertThat(bookingCount()).isEqualTo(1);
     }
 
     @Test
@@ -272,6 +251,136 @@ class BookingApiTest {
         clinic.send(POST, BOOKINGS, booking("10:00", "10:30").replace("10:30:00Z", "nonsense")).expectStatus().isBadRequest();
 
         assertThat(output.getAll().substring(before)).doesNotContain("Amina", "+8801700000000", "\"level\":\"ERROR\"", "\"level\":\"WARN\"");
+    }
+
+    @Test
+    void repeatedKeyReturnsTheOriginalBooking() throws Exception {
+        String body = booking("10:00", "10:30");
+        var first = send(request(body, "retry-1"));
+        // The same moment written with another offset is still the same request.
+        var second = send(request(body.replace("T10:00:00Z", "T16:00:00+06:00"), "retry-1"));
+
+        assertThat(first.statusCode()).isEqualTo(201);
+        assertThat(first.headers().firstValue("Idempotency-Replayed")).isEmpty();
+        assertThat(second.statusCode()).isEqualTo(200);
+        assertThat(second.headers().firstValue("Idempotency-Replayed")).hasValue("true");
+        assertThat(second.body()).isEqualTo(first.body());
+        assertThat(bookingCount()).isEqualTo(1);
+    }
+
+    @Test
+    void replayShowsTheBookingAsItIsNow() throws Exception {
+        String body = booking("10:00", "10:30");
+        String booking = send(request(body, "retry-1")).headers().firstValue("Location").orElseThrow();
+        clinic.send(POST, booking + "/cancel", "").expectStatus().isOk();
+        clinic.send(PUT, doctor, """
+                {"name": "Dr Rahman", "timeZone": "UTC", "slotMinutes": 30, "active": false}""").expectStatus().isOk();
+
+        var replay = send(request(body, "retry-1"));
+
+        assertThat(replay.statusCode()).isEqualTo(200);
+        assertThat(replay.body()).contains(idOf(booking), "CANCELLED");
+    }
+
+    @Test
+    void sameKeyWithADifferentBodyIsRejected() throws Exception {
+        send(request(booking("10:00", "10:30"), "retry-1"));
+        var different = send(request(booking("11:00", "11:30"), "retry-1"));
+
+        assertThat(different.statusCode()).isEqualTo(422);
+        assertThat(different.body()).contains("This Idempotency-Key was already used for a different request.");
+        assertThat(bookingCount()).isEqualTo(1);
+    }
+
+    @Test
+    void simultaneousRequestsWithOneKeyAllGetTheSameBooking() throws Exception {
+        var results = sendAtOnce(Collections.nCopies(20, request(booking("10:00", "10:30"), "retry-1")));
+
+        assertThat(statusCounts(results)).isEqualTo(Map.of(201, 1L, 200, 19L));
+        assertThat(results).extracting(HttpResponse::body).containsOnly(results.getFirst().body());
+        assertThat(bookingCount()).isEqualTo(1);
+    }
+
+    @Test
+    void simultaneousDifferentRequestsWithOneKeyGiveOneBooking() throws Exception {
+        var requests = new ArrayList<HttpRequest>();
+        for (int i = 0; i < 10; i++) {
+            String other = clinic.create("/api/v1/resources", """
+                    {"name": "Doctor", "timeZone": "UTC", "slotMinutes": 30}""");
+            clinic.send(PUT, other + "/opening-hours", """
+                    {"windows": [{"day": "MONDAY", "opens": "09:00", "closes": "17:00"}]}""").expectStatus().isOk();
+            requests.add(request(booking("10:00", "10:30").replace(doctorId, idOf(other)), "retry-1"));
+        }
+        assertThat(statusCounts(sendAtOnce(requests))).isEqualTo(Map.of(201, 1L, 422, 9L));
+    }
+
+    @Test
+    void failedRequestDoesNotUseUpItsKey() throws Exception {
+        String blocker = clinic.create(BOOKINGS, booking("10:00", "10:30"));
+        assertThat(send(request(booking("10:00", "10:30"), "retry-1")).statusCode()).isEqualTo(409);
+        clinic.send(POST, blocker + "/cancel", "").expectStatus().isOk();
+        assertThat(send(request(booking("10:00", "10:30"), "retry-1")).statusCode()).isEqualTo(201);
+    }
+
+    @Test
+    void tenantsCanUseTheSameKey() throws Exception {
+        assertThat(send(request(booking("10:00", "10:30"), "retry-1")).statusCode()).isEqualTo(201);
+
+        String chair = salon.create("/api/v1/resources", """
+                {"name": "Chair 1", "timeZone": "UTC", "slotMinutes": 30}""");
+        salon.send(PUT, chair + "/opening-hours", """
+                {"windows": [{"day": "MONDAY", "opens": "09:00", "closes": "17:00"}]}""").expectStatus().isOk();
+        clinic = salon; // request() sends as this tenant
+        assertThat(send(request(booking("10:00", "10:30").replace(doctorId, idOf(chair)), "retry-1")).statusCode())
+                .isEqualTo(201);
+    }
+
+    @Test
+    void blankAndOverlongKeysAreRejected() throws Exception {
+        assertThat(send(request(booking("10:00", "10:30"), " ")).statusCode()).isEqualTo(400);
+        assertThat(send(request(booking("10:00", "10:30"), "k".repeat(201))).statusCode()).isEqualTo(400);
+        assertThat(send(request(booking("10:00", "10:30"), "k".repeat(200))).statusCode()).isEqualTo(201);
+    }
+
+    private HttpRequest request(String body, String idempotencyKey) {
+        var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + BOOKINGS))
+                .header("X-API-Key", clinic.key()).header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body));
+        return (idempotencyKey == null ? request : request.header("Idempotency-Key", idempotencyKey)).build();
+    }
+
+    private static HttpResponse<String> send(HttpRequest request) throws Exception {
+        return sendAtOnce(List.of(request)).getFirst();
+    }
+
+    private static List<HttpResponse<String>> sendAtOnce(List<HttpRequest> requests) throws Exception {
+        var ready = new CountDownLatch(requests.size());
+        var go = new CountDownLatch(1);
+        var responses = new ArrayList<Future<HttpResponse<String>>>();
+        try (var http = HttpClient.newHttpClient(); var threads = Executors.newVirtualThreadPerTaskExecutor()) {
+            for (HttpRequest request : requests) {
+                responses.add(threads.submit(() -> {
+                    ready.countDown();
+                    go.await();
+                    return http.send(request, HttpResponse.BodyHandlers.ofString());
+                }));
+            }
+            ready.await();
+            go.countDown();
+        }
+        var results = new ArrayList<HttpResponse<String>>();
+        for (var response : responses) {
+            results.add(response.get());
+        }
+        return results;
+    }
+
+    private static Map<Integer, Long> statusCounts(List<HttpResponse<String>> results) {
+        return results.stream().collect(groupingBy(HttpResponse::statusCode, counting()));
+    }
+
+    private int bookingCount() {
+        return jdbc.queryForObject("select count(*) from booking where resource_id = ?::uuid", Integer.class, doctorId);
     }
 
     private String booking(String start, String end) {

@@ -6,6 +6,7 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.Id;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.UUID;
 
 @Entity
@@ -32,6 +33,10 @@ class Booking {
 
     private String customerContact;
 
+    private String idempotencyKey;
+
+    private byte[] requestHash;
+
     protected Booking() {
     }
 
@@ -43,6 +48,15 @@ class Booking {
         this.endsAt = endsAt;
         this.customerName = customerName;
         this.customerContact = customerContact;
+    }
+
+    void rememberRequest(String idempotencyKey, byte[] requestHash) {
+        this.idempotencyKey = idempotencyKey;
+        this.requestHash = requestHash;
+    }
+
+    boolean wasCreatedBy(byte[] requestHash) {
+        return Arrays.equals(this.requestHash, requestHash);
     }
 
     void moveTo(Instant startsAt, Instant endsAt) {

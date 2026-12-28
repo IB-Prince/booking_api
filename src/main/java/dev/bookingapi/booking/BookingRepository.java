@@ -14,6 +14,8 @@ interface BookingRepository extends Repository<Booking, UUID> {
 
     Optional<Booking> findByTenantIdAndId(UUID tenantId, UUID id);
 
+    Optional<Booking> findByTenantIdAndIdempotencyKey(UUID tenantId, String idempotencyKey);
+
     /** Holds the row until the transaction ends, so a reschedule cannot undo a simultaneous cancel. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select b from Booking b where b.tenantId = :tenantId and b.id = :id")

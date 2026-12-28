@@ -2,6 +2,8 @@ package dev.bookingapi.booking;
 
 import dev.bookingapi.resource.Resource;
 import dev.bookingapi.resource.ResourceService;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
@@ -12,6 +14,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * PostgreSQL decides whether a time is free, through the booking_no_overlap constraint. The resource lock
@@ -21,20 +24,44 @@ import org.springframework.web.server.ResponseStatusException;
 @Transactional
 class BookingService {
 
+    private static final String KEY_REUSED = "This Idempotency-Key was already used for a different request.";
     private static final Duration FURTHEST_AHEAD = Duration.ofDays(3653); // ten years
 
     private final BookingRepository bookings;
     private final ResourceService resources;
+    private final JsonMapper json;
 
-    BookingService(BookingRepository bookings, ResourceService resources) {
+    BookingService(BookingRepository bookings, ResourceService resources, JsonMapper json) {
         this.bookings = bookings;
         this.resources = resources;
+        this.json = json;
     }
 
-    BookingResponse create(UUID tenantId, BookingRequest request) {
-        requireBookable(resources.lock(tenantId, request.resourceId()), request.startsAt(), request.endsAt());
-        return save(new Booking(tenantId, request.resourceId(), request.startsAt(), request.endsAt(),
-                request.customerName(), request.customerContact()));
+    record Creation(BookingResponse booking, boolean replayed) {
+    }
+
+    /** With an idempotency key, repeating the same request returns the booking it created the first time. */
+    Creation create(UUID tenantId, BookingRequest request, String idempotencyKey) {
+        if (idempotencyKey != null && (idempotencyKey.isBlank() || idempotencyKey.length() > 200)) {
+            throw problem(HttpStatus.BAD_REQUEST, "Idempotency-Key must have 1 to 200 characters.");
+        }
+        Resource resource = resources.lock(tenantId, request.resourceId());
+        var booking = new Booking(tenantId, request.resourceId(), request.startsAt(), request.endsAt(),
+                request.customerName(), request.customerContact());
+        if (idempotencyKey != null) {
+            byte[] requestHash = hash(request);
+            // Looked up under the lock, so a simultaneous twin has either finished or not started.
+            Optional<Booking> original = bookings.findByTenantIdAndIdempotencyKey(tenantId, idempotencyKey);
+            if (original.isPresent()) {
+                if (!original.get().wasCreatedBy(requestHash)) {
+                    throw problem(HttpStatus.UNPROCESSABLE_CONTENT, KEY_REUSED);
+                }
+                return new Creation(BookingResponse.from(original.get()), true);
+            }
+            booking.rememberRequest(idempotencyKey, requestHash);
+        }
+        requireBookable(resource, request.startsAt(), request.endsAt());
+        return new Creation(save(booking), false);
     }
 
     @Transactional(readOnly = true)
@@ -62,8 +89,13 @@ class BookingService {
         try {
             return BookingResponse.from(bookings.saveAndFlush(booking));
         } catch (DataIntegrityViolationException e) {
-            if (NestedExceptionUtils.getMostSpecificCause(e).getMessage().contains("booking_no_overlap")) {
+            String cause = NestedExceptionUtils.getMostSpecificCause(e).getMessage();
+            if (cause.contains("booking_no_overlap")) {
                 throw problem(HttpStatus.CONFLICT, "This time is already booked. Choose another slot.");
+            }
+            // Same key, same moment, but another resource and so another lock: it cannot be the same request.
+            if (cause.contains("booking_idempotency_key")) {
+                throw problem(HttpStatus.UNPROCESSABLE_CONTENT, KEY_REUSED);
             }
             throw e;
         }
@@ -88,6 +120,15 @@ class BookingService {
         }
         if (!resource.isOpen(start, end)) {
             throw problem(HttpStatus.UNPROCESSABLE_CONTENT, "The resource is not open for the whole of this time.");
+        }
+    }
+
+    /** Hashes the parsed request, so spacing, field order and time offsets make no difference. */
+    private byte[] hash(BookingRequest request) {
+        try {
+            return MessageDigest.getInstance("SHA-256").digest(json.writeValueAsBytes(request));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e); // every Java platform must provide SHA-256
         }
     }
 
