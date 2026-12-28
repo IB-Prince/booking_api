@@ -18,6 +18,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.sql.Timestamp;
 import java.time.DayOfWeek;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
@@ -30,6 +31,7 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -62,6 +64,9 @@ class BookingApiTest {
 
     @Autowired
     JdbcTemplate jdbc;
+
+    @Autowired
+    DataSource database;
 
     @LocalServerPort
     int port;
@@ -104,6 +109,25 @@ class BookingApiTest {
                 .isEqualTo(Map.of(201, 1L, 409, 99L));
         assertThat(results).filteredOn(r -> r.statusCode() == 409).allMatch(r -> r.body().contains(TAKEN));
         assertThat(bookingCount()).isEqualTo(1);
+    }
+
+    /** Without a limit, a few requests waiting here would use up every connection and stop all tenants. */
+    @Test
+    void waitingForALockedResourceGivesUp() throws Exception {
+        try (var connection = database.getConnection()) {
+            connection.setAutoCommit(false);
+            connection.createStatement().execute("select 1 from resource where id = '" + doctorId + "' for update");
+
+            var response = send(HttpRequest.newBuilder(request(booking("10:00", "10:30"), "retry-1"), (name, value) -> true)
+                    .timeout(Duration.ofSeconds(10)).build());
+
+            assertThat(response.statusCode()).isEqualTo(503);
+            assertThat(response.headers().firstValue("Content-Type")).hasValue("application/problem+json");
+            assertThat(response.headers().firstValue("Retry-After")).hasValue("1");
+            connection.rollback();
+        }
+        // The failed attempt left nothing behind, so the same request now works.
+        assertThat(send(request(booking("10:00", "10:30"), "retry-1")).statusCode()).isEqualTo(201);
     }
 
     @Test

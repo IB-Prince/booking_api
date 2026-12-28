@@ -5,11 +5,17 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import dev.bookingapi.BookingApplication;
 import dev.bookingapi.IntegrationTest;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.util.HexFormat;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -18,6 +24,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.jdbc.autoconfigure.JdbcConnectionDetails;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.client.RestTestClient;
@@ -37,6 +44,12 @@ class ApiKeyTest {
 
     @Autowired
     JdbcConnectionDetails database;
+
+    @Autowired
+    DataSource pool;
+
+    @LocalServerPort
+    int port;
 
     @Test
     void missingKeyIsRejected() {
@@ -71,6 +84,23 @@ class ApiKeyTest {
         client.get().uri("/no-such-path").header("X-API-Key", tenants.create("Curious")).exchange()
                 .expectStatus().isForbidden()
                 .expectHeader().contentType(MediaType.APPLICATION_PROBLEM_JSON);
+    }
+
+    /** The key is checked before Spring MVC starts, where its error handlers do not apply by themselves. */
+    @Test
+    void databaseTroubleWhileCheckingTheKeyIsAProblemToo() throws Exception {
+        String key = tenants.create("Unlucky");
+        try (var connection = pool.getConnection(); var http = HttpClient.newHttpClient()) {
+            connection.setAutoCommit(false);
+            connection.createStatement().execute("lock table tenant in access exclusive mode");
+
+            var response = http.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/test/whoami"))
+                    .header("X-API-Key", key).timeout(Duration.ofSeconds(10)).build(), HttpResponse.BodyHandlers.ofString());
+
+            assertThat(response.statusCode()).isEqualTo(503);
+            assertThat(response.headers().firstValue("Content-Type")).hasValue("application/problem+json");
+            connection.rollback();
+        }
     }
 
     @Test

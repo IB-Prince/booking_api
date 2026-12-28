@@ -87,6 +87,8 @@ Errors use the RFC 9457 problem details format:
 | 404 | It does not exist, or it belongs to another tenant |
 | 409 | The time is already booked, or the booking is cancelled |
 | 422 | Outside opening hours, in the past, on an inactive resource, or an idempotency key reused for a different request |
+| 500 | A fault in the service. The cause is logged, not returned |
+| 503 | The database is busy, or a lock took more than 2 seconds. Try again, with the same `Idempotency-Key` for a booking |
 
 ## How double booking is prevented
 

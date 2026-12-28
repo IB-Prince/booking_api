@@ -54,6 +54,20 @@ class FoundationTest {
     }
 
     @Test
+    void unexpectedErrorIsLoggedButNotExplainedToTheCaller(CapturedOutput output) {
+        var api = new Api(client, tenants.create("Foundation"));
+        Api.expectProblem(api.get("/api/test/bug"), 500, "Something went wrong on our side.");
+        assertThat(output.getOut()).contains("internal detail");
+    }
+
+    @Test
+    void missingDatabaseConnectionAsksTheCallerToRetry() {
+        var response = new Api(client, tenants.create("Foundation")).get("/api/test/no-connection");
+        response.expectHeader().valueEquals("Retry-After", "1");
+        Api.expectProblem(response, 503, "The service is busy. Try again shortly.");
+    }
+
+    @Test
     void demoIsOffByDefault() {
         client.get().uri("/demo").exchange().expectStatus().isUnauthorized();
         client.get().uri("/demo/demo.css").exchange().expectStatus().isUnauthorized();

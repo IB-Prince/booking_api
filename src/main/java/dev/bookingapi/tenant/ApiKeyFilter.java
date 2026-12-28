@@ -6,10 +6,13 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
 import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.authentication.preauth.PreAuthenticatedAuthenticationToken;
 import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.web.servlet.HandlerExceptionResolver;
 
 /**
  * Turns a valid X-API-Key header into an authenticated request whose principal is the tenant id.
@@ -20,9 +23,11 @@ class ApiKeyFilter extends OncePerRequestFilter {
     static final String HEADER = "X-API-Key";
 
     private final TenantService tenants;
+    private final HandlerExceptionResolver errors;
 
-    ApiKeyFilter(TenantService tenants) {
+    ApiKeyFilter(TenantService tenants, HandlerExceptionResolver errors) {
         this.tenants = tenants;
+        this.errors = errors;
     }
 
     @Override
@@ -30,7 +35,17 @@ class ApiKeyFilter extends OncePerRequestFilter {
             throws ServletException, IOException {
         String apiKey = request.getHeader(HEADER);
         if (apiKey != null) {
-            tenants.findIdByApiKey(apiKey).ifPresent(tenantId -> {
+            Optional<UUID> found;
+            try {
+                found = tenants.findIdByApiKey(apiKey);
+            } catch (RuntimeException e) {
+                // Filters run before Spring MVC, so the error handlers have to be called by hand.
+                if (errors.resolveException(request, response, null, e) == null) {
+                    throw e;
+                }
+                return;
+            }
+            found.ifPresent(tenantId -> {
                 SecurityContext context = SecurityContextHolder.createEmptyContext();
                 context.setAuthentication(new PreAuthenticatedAuthenticationToken(tenantId, null, List.of()));
                 SecurityContextHolder.setContext(context);

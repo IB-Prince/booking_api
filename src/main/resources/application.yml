@@ -7,6 +7,7 @@ spring:
     password: ${DB_PASSWORD:}
     hikari:
       data-source-properties:
+        options: -c lock_timeout=2000 # milliseconds, so requests stuck behind a lock cannot hold every connection
         logServerErrorDetail: false # the detail can quote a whole row, including customer details
   jpa:
     open-in-view: false
