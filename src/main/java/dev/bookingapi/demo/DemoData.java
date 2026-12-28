@@ -36,7 +36,7 @@ class DemoData implements ApplicationRunner {
     @Override
     @Transactional
     public void run(ApplicationArguments args) {
-        // A random value in place of a key's hash: no API key can ever open the sample clinic.
+        // A random value in place of a key's hash: no API key opens the sample clinic, unless --replace-key gives it one.
         int created = jdbc.update("""
                 insert into tenant (id, name, api_key_hash)
                 values (?, 'Sample Clinic', sha256(gen_random_uuid()::text::bytea)) on conflict (id) do nothing""", CLINIC);

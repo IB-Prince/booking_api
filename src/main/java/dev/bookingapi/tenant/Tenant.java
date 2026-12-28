@@ -24,6 +24,10 @@ class Tenant {
         this.apiKeyHash = apiKeyHash;
     }
 
+    void replaceKey(byte[] apiKeyHash) {
+        this.apiKeyHash = apiKeyHash;
+    }
+
     UUID getId() {
         return id;
     }

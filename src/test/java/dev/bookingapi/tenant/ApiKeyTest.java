@@ -123,15 +123,47 @@ class ApiKeyTest {
 
     @Test
     void commandLineOptionCreatesATenantAndPrintsAWorkingKeyOnce(CapturedOutput output) {
+        String printed = runCommand("--create-tenant=From the command line", output);
+
+        UUID id = tenantId("From the command line");
+        assertThat(whoAmI(onlyKeyIn(printed))).isEqualTo(id);
+        assertThat(printed).contains("Tenant id: " + id);
+    }
+
+    @Test
+    void commandLineOptionReplacesALeakedKey(CapturedOutput output) {
+        String leaked = tenants.create("Leaked");
+        String bystander = tenants.create("Bystander");
+        UUID id = tenantId("Leaked");
+
+        String replacement = onlyKeyIn(runCommand("--replace-key=" + id, output));
+
+        expectUnauthorized(client.get().uri("/api/test/whoami").header("X-API-Key", leaked).exchange());
+        assertThat(whoAmI(replacement)).isEqualTo(id);
+        assertThat(whoAmI(bystander)).isEqualTo(tenantId("Bystander"));
+    }
+
+    @Test
+    void replacingTheKeyOfAnUnknownTenantFails() {
+        UUID unknown = UUID.randomUUID();
+        assertThatThrownBy(() -> tenants.replaceKey(unknown))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining(unknown.toString());
+    }
+
+    private String runCommand(String option, CapturedOutput output) {
+        int before = output.getOut().length();
         BookingApplication.main(new String[] {
-                "--create-tenant=From the command line",
+                option,
                 "--spring.datasource.url=" + database.getJdbcUrl(),
                 "--spring.datasource.username=" + database.getUsername(),
                 "--spring.datasource.password=" + database.getPassword()});
+        return output.getOut().substring(before);
+    }
 
-        var keys = Pattern.compile("bk_[A-Za-z0-9_-]{43}").matcher(output.getOut()).results().toList();
+    private static String onlyKeyIn(String printed) {
+        var keys = Pattern.compile("bk_[A-Za-z0-9_-]{43}").matcher(printed).results().toList();
         assertThat(keys).hasSize(1);
-        assertThat(whoAmI(keys.getFirst().group())).isEqualTo(tenantId("From the command line"));
+        return keys.getFirst().group();
     }
 
     private UUID whoAmI(String key) {

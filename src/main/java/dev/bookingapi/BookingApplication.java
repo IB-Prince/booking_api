@@ -7,6 +7,7 @@ import io.swagger.v3.oas.annotations.enums.SecuritySchemeType;
 import io.swagger.v3.oas.annotations.info.Info;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.security.SecurityScheme;
+import java.util.UUID;
 import org.springframework.boot.DefaultApplicationArguments;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.WebApplicationType;
@@ -29,20 +30,31 @@ import org.springframework.boot.security.autoconfigure.UserDetailsServiceAutoCon
 public class BookingApplication {
 
     private static final String CREATE_TENANT = "create-tenant";
+    private static final String REPLACE_KEY = "replace-key";
 
     public static void main(String[] args) {
         var application = new SpringApplication(BookingApplication.class);
         var options = new DefaultApplicationArguments(args);
-        if (!options.containsOption(CREATE_TENANT)) {
+        if (!options.containsOption(CREATE_TENANT) && !options.containsOption(REPLACE_KEY)) {
             application.run(args);
             return;
         }
         application.setWebApplicationType(WebApplicationType.NONE);
         try (var context = application.run(args)) {
-            String name = String.join(",", options.getOptionValues(CREATE_TENANT));
-            String apiKey = context.getBean(TenantService.class).create(name);
-            // Printed, not logged, so the key never reaches the log pipeline as an event.
-            System.out.println("API key (shown once, store it now): " + apiKey);
+            var tenants = context.getBean(TenantService.class);
+            if (options.containsOption(CREATE_TENANT)) {
+                String apiKey = tenants.create(String.join(",", options.getOptionValues(CREATE_TENANT)));
+                System.out.println("Tenant id: " + tenants.findIdByApiKey(apiKey).orElseThrow());
+                printKey(apiKey);
+            }
+            if (options.containsOption(REPLACE_KEY)) {
+                printKey(tenants.replaceKey(UUID.fromString(String.join(",", options.getOptionValues(REPLACE_KEY)))));
+            }
         }
+    }
+
+    /** Printed, not logged, so the key never reaches the log pipeline as an event. */
+    private static void printKey(String apiKey) {
+        System.out.println("API key (shown once, store it now): " + apiKey);
     }
 }

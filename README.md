@@ -31,13 +31,21 @@ The demo page has no login, so anyone who can open it can book in the sample cli
 
 ## Use the API
 
-Create a tenant. The key is shown once and cannot be recovered.
+Create a tenant. This prints its id and its API key. The key is shown once and cannot be recovered.
 
 ```bash
 docker compose run --rm app --create-tenant="My Clinic"
 ```
 
-Then, with that key (the `date` command below is the Linux version):
+If a key is lost or leaked, replace it. The old key stops working at once.
+
+```bash
+docker compose run --rm app --replace-key=<tenant id>
+# To look up an id:
+docker compose exec db psql -U booking -c "select id, name from tenant"
+```
+
+Then, with a key (the `date` command below is the Linux version):
 
 ```bash
 KEY=bk_...
@@ -124,8 +132,10 @@ CONSTRAINT booking_no_overlap EXCLUDE USING gist (
 
 ## Known limits
 
-- A tenant has one API key, and there is no command to replace a lost or leaked one.
+- A tenant has one API key. Replacing it cuts off every program still using the old one, with no overlap period.
 - There is no rate limiting.
+- The app connects to PostgreSQL as a superuser. A real deployment should give it a role with fewer rights.
+- If two people edit the same resource or its opening hours at once, the last save wins without a warning.
 - The rule that a started booking cannot be changed is checked in Java only, because it depends on the current time.
 - Opening hours are checked in Java only. Changing them leaves existing bookings in place.
 - A window cannot cross midnight, and one booking cannot span two windows.
