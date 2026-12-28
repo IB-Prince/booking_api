@@ -105,6 +105,7 @@ public class BookingService {
         if (booking.getStatus() == Booking.Status.CANCELLED) {
             throw problem(HttpStatus.CONFLICT, "This booking is cancelled and cannot be rescheduled.");
         }
+        requireNotStarted(booking);
         requireBookable(resources.lock(tenantId, booking.getResourceId()), request.startsAt(), request.endsAt());
         booking.moveTo(request.startsAt(), request.endsAt());
         return save(booking);
@@ -112,7 +113,10 @@ public class BookingService {
 
     BookingResponse cancel(UUID tenantId, UUID id) {
         Booking booking = orNotFound(bookings.findForUpdate(tenantId, id));
-        booking.cancel();
+        if (booking.getStatus() != Booking.Status.CANCELLED) { // repeating a cancel is always safe
+            requireNotStarted(booking);
+            booking.cancel();
+        }
         return BookingResponse.from(booking);
     }
 
@@ -161,6 +165,13 @@ public class BookingService {
                 throw problem(HttpStatus.UNPROCESSABLE_CONTENT, KEY_REUSED);
             }
             throw e;
+        }
+    }
+
+    /** Keeps what happened on record: a missed appointment cannot be moved or cancelled afterwards. */
+    private static void requireNotStarted(Booking booking) {
+        if (!booking.getStartsAt().isAfter(Instant.now())) {
+            throw problem(HttpStatus.CONFLICT, "This booking has already started and cannot be changed.");
         }
     }
 

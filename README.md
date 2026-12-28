@@ -85,7 +85,7 @@ Errors use the RFC 9457 problem details format:
 | 400 | The request is not valid |
 | 401 | The API key is missing or wrong |
 | 404 | It does not exist, or it belongs to another tenant |
-| 409 | The time is already booked, or the booking is cancelled |
+| 409 | The time is already booked, or the booking is cancelled or has already started |
 | 422 | Outside opening hours, in the past, on an inactive resource, or an idempotency key reused for a different request |
 | 500 | A fault in the service. The cause is logged, not returned |
 | 503 | The database is busy, or a lock took more than 2 seconds. Try again, with the same `Idempotency-Key` for a booking |
@@ -126,6 +126,7 @@ CONSTRAINT booking_no_overlap EXCLUDE USING gist (
 
 - A tenant has one API key, and there is no command to replace a lost or leaked one.
 - There is no rate limiting.
+- The rule that a started booking cannot be changed is checked in Java only, because it depends on the current time.
 - Opening hours are checked in Java only. Changing them leaves existing bookings in place.
 - A window cannot cross midnight, and one booking cannot span two windows.
 - Bookings can be any length, so they can leave gaps shorter than a slot.

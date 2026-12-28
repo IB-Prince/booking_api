@@ -195,6 +195,24 @@ class BookingApiTest {
                 "This booking is cancelled and cannot be rescheduled.");
     }
 
+    @Test
+    void startedBookingCannotBeRescheduledOrCancelled() {
+        String booking = insertStartedAMinuteAgo("CONFIRMED");
+        String before = clinic.get(booking).expectBody(String.class).returnResult().getResponseBody();
+        String detail = "This booking has already started and cannot be changed.";
+
+        expectProblem(clinic.send(PATCH, booking, times("11:00", "11:30")), 409, detail);
+        expectProblem(clinic.send(POST, booking + "/cancel", ""), 409, detail);
+
+        clinic.get(booking).expectBody(String.class).isEqualTo(before);
+    }
+
+    @Test
+    void repeatingACancelStillWorksAfterTheStartTime() {
+        clinic.send(POST, insertStartedAMinuteAgo("CANCELLED") + "/cancel", "").expectStatus().isOk()
+                .expectBody().jsonPath("$.status").isEqualTo("CANCELLED");
+    }
+
     @ParameterizedTest
     @CsvSource({"08:30,09:30", "16:30,17:30", "18:00,18:30"})
     void timeOutsideOpeningHoursIsRejected(String start, String end) {
@@ -499,6 +517,16 @@ class BookingApiTest {
                 insert into booking (id, tenant_id, resource_id, starts_at, ends_at, status, customer_name, customer_contact)
                 values (?, ?, ?::uuid, ?, ?, ?, 'A', 'B')""",
                 UUID.randomUUID(), tenantId, doctorId, timestamp(start), timestamp(end), status);
+    }
+
+    /** The API refuses bookings in the past, so this one goes straight into the database. */
+    private String insertStartedAMinuteAgo(String status) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("""
+                insert into booking (id, tenant_id, resource_id, starts_at, ends_at, status, customer_name, customer_contact)
+                values (?, ?, ?::uuid, now() - interval '1 minute', now() + interval '29 minutes', ?, 'A', 'B')""",
+                id, tenantOf(doctorId), doctorId, status);
+        return BOOKINGS + "/" + id;
     }
 
     private static Timestamp timestamp(String time) {

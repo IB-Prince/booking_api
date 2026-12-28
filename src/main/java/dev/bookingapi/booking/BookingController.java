@@ -62,14 +62,15 @@ class BookingController {
     }
 
     @PatchMapping("/{id}")
-    @Operation(summary = "Reschedule a booking", description = "Returns 409 when the new time is already booked.")
+    @Operation(summary = "Reschedule a booking", description = """
+            Returns 409 when the new time is already booked, or when the booking has started or is cancelled.""")
     BookingResponse reschedule(@AuthenticationPrincipal UUID tenantId, @PathVariable UUID id,
                                @Valid @RequestBody RescheduleRequest request) {
         return service.reschedule(tenantId, id, request);
     }
 
     @PostMapping("/{id}/cancel")
-    @Operation(summary = "Cancel a booking", description = "Safe to repeat.")
+    @Operation(summary = "Cancel a booking", description = "Safe to repeat. Returns 409 once the booking has started.")
     BookingResponse cancel(@AuthenticationPrincipal UUID tenantId, @PathVariable UUID id) {
         return service.cancel(tenantId, id);
     }
