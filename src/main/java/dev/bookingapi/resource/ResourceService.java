@@ -6,12 +6,13 @@ import java.util.Optional;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
 @Transactional
-class ResourceService {
+public class ResourceService {
 
     private final ResourceRepository resources;
 
@@ -52,6 +53,12 @@ class ResourceService {
         rejectInvalidWindows(hours);
         resource.replaceOpeningHours(hours);
         return WeeklyHours.from(hours);
+    }
+
+    /** Locks the resource until the caller's transaction ends, so its bookings are written one at a time. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Resource lock(UUID tenantId, UUID id) {
+        return orNotFound(resources.findForUpdate(tenantId, id));
     }
 
     private static void apply(ResourceRequest request, Resource resource) {

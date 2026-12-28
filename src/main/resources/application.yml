@@ -5,6 +5,9 @@ spring:
     url: ${DB_URL:jdbc:postgresql://localhost:5433/booking}
     username: ${DB_USER:booking}
     password: ${DB_PASSWORD:}
+    hikari:
+      data-source-properties:
+        logServerErrorDetail: false # the detail can quote a whole row, including customer details
   jpa:
     open-in-view: false
     hibernate:
@@ -16,6 +19,9 @@ spring:
       enabled: true
 
 logging:
+  level:
+    # Would log every taken slot as an error. Unexpected SQL errors are still thrown, and logged as failed requests.
+    org.hibernate.orm.jdbc.error: "off"
   structured:
     format:
       console: ecs
