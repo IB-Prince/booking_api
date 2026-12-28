@@ -55,6 +55,12 @@ public class ResourceService {
         return WeeklyHours.from(hours);
     }
 
+    /** For use inside a transaction that the caller has already started. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Resource find(UUID tenantId, UUID id) {
+        return orNotFound(resources.findByTenantIdAndId(tenantId, id));
+    }
+
     /** Locks the resource until the caller's transaction ends, so its bookings are written one at a time. */
     @Transactional(propagation = Propagation.MANDATORY)
     public Resource lock(UUID tenantId, UUID id) {

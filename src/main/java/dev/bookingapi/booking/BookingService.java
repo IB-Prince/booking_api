@@ -1,11 +1,16 @@
 package dev.bookingapi.booking;
 
+import dev.bookingapi.booking.SlotsResponse.Slot;
+import dev.bookingapi.resource.Interval;
 import dev.bookingapi.resource.Resource;
 import dev.bookingapi.resource.ResourceService;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.core.NestedExceptionUtils;
@@ -83,6 +88,38 @@ class BookingService {
         Booking booking = orNotFound(bookings.findForUpdate(tenantId, id));
         booking.cancel();
         return BookingResponse.from(booking);
+    }
+
+    @Transactional(readOnly = true)
+    SlotsResponse freeSlots(UUID tenantId, UUID resourceId, LocalDate date) {
+        Resource resource = resources.find(tenantId, resourceId);
+        Instant now = Instant.now();
+        // Also keeps absurd dates away from the time zone arithmetic and the database.
+        LocalDate today = LocalDate.ofInstant(now, resource.getTimeZone());
+        boolean bookable = resource.isActive()
+                && !date.isBefore(today) && !date.isAfter(today.plusDays(FURTHEST_AHEAD.toDays()));
+        List<Interval> open = bookable ? resource.openIntervals(date) : List.of();
+
+        List<Slot> free = new ArrayList<>();
+        if (!open.isEmpty()) {
+            List<Booking> booked = bookings.findActiveBetween(
+                    tenantId, resourceId, open.getFirst().start(), open.getLast().end());
+            Duration length = Duration.ofMinutes(resource.getSlotMinutes());
+            Instant start = open.getFirst().start();
+            for (Interval window : open) {
+                // When the clocks go back, a window can start before the previous one has ended.
+                start = start.isAfter(window.start()) ? start : window.start();
+                for (Instant end = start.plus(length); !end.isAfter(window.end()); end = start.plus(length)) {
+                    var slot = new Slot(start, end);
+                    if (start.isAfter(now) && !start.isAfter(now.plus(FURTHEST_AHEAD))
+                            && booked.stream().noneMatch(slot::overlaps)) {
+                        free.add(slot);
+                    }
+                    start = end;
+                }
+            }
+        }
+        return new SlotsResponse(date, resource.getTimeZone().getId(), free);
     }
 
     private BookingResponse save(Booking booking) {

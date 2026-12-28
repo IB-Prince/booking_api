@@ -62,7 +62,7 @@ public class Resource {
     }
 
     /** The opening windows of one local date as real time, in order, allowing for daylight saving. */
-    List<Interval> openIntervals(LocalDate date) {
+    public List<Interval> openIntervals(LocalDate date) {
         return openingHours.stream()
                 .filter(window -> window.dayOfWeek() == date.getDayOfWeek().getValue())
                 .map(window -> new Interval(
@@ -100,11 +100,11 @@ public class Resource {
         return name;
     }
 
-    ZoneId getTimeZone() {
+    public ZoneId getTimeZone() {
         return timeZone;
     }
 
-    int getSlotMinutes() {
+    public int getSlotMinutes() {
         return slotMinutes;
     }
 
