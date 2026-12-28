@@ -5,6 +5,7 @@ import static java.util.stream.Collectors.counting;
 import static java.util.stream.Collectors.groupingBy;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 import static org.springframework.http.HttpMethod.PATCH;
 import static org.springframework.http.HttpMethod.POST;
 import static org.springframework.http.HttpMethod.PUT;
@@ -28,6 +29,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -193,6 +195,33 @@ class BookingApiTest {
         clinic.send(POST, booking + "/cancel", "").expectStatus().isOk();
         expectProblem(clinic.send(PATCH, booking, times("11:00", "11:30")), 409,
                 "This booking is cancelled and cannot be rescheduled.");
+    }
+
+    /** Holds the resource so the reschedule has to stop halfway, then cancels the same booking. */
+    @Test
+    void rescheduleCannotUndoASimultaneousCancel() throws Exception {
+        String booking = clinic.create(BOOKINGS, booking("10:00", "10:30"));
+        CompletableFuture<?> reschedule;
+        CompletableFuture<?> cancel;
+        try (var connection = database.getConnection()) {
+            connection.setAutoCommit(false);
+            connection.createStatement().execute("select 1 from resource where id = '" + doctorId + "' for update");
+
+            reschedule = CompletableFuture.runAsync(
+                    () -> clinic.send(PATCH, booking, times("11:00", "11:30")).expectStatus().isOk());
+            await().pollInterval(Duration.ofMillis(10)).until(() -> requestsWaitingForALock() == 1);
+            cancel = CompletableFuture.runAsync(
+                    () -> clinic.send(POST, booking + "/cancel", "").expectStatus().isOk());
+            // The cancel must queue behind the reschedule. Without the booking lock it would finish here.
+            await().pollInterval(Duration.ofMillis(10)).until(() -> cancel.isDone() || requestsWaitingForALock() == 2);
+            connection.rollback();
+        }
+        reschedule.join();
+        cancel.join();
+
+        clinic.get(booking).expectBody()
+                .jsonPath("$.status").isEqualTo("CANCELLED")
+                .jsonPath("$.startsAt").isEqualTo(MONDAY + "T11:00:00Z");
     }
 
     @Test
@@ -494,6 +523,12 @@ class BookingApiTest {
 
     private static Map<Integer, Long> statusCounts(List<HttpResponse<String>> results) {
         return results.stream().collect(groupingBy(HttpResponse::statusCode, counting()));
+    }
+
+    private int requestsWaitingForALock() {
+        return jdbc.queryForObject("""
+                select count(*) from pg_stat_activity
+                where datname = current_database() and wait_event_type = 'Lock'""", Integer.class);
     }
 
     private int bookingCount() {

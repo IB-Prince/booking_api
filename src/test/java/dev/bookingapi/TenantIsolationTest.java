@@ -102,8 +102,13 @@ class TenantIsolationTest {
         var endpoints = new TreeSet<String>();
         mappings.getHandlerMethods().keySet().forEach(mapping -> mapping.getPatternValues().stream()
                 .filter(path -> path.startsWith("/api/") && !path.startsWith("/api/test/"))
-                .forEach(path -> mapping.getMethodsCondition().getMethods()
-                        .forEach(method -> endpoints.add(method + " " + path))));
+                .forEach(path -> {
+                    var methods = mapping.getMethodsCondition().getMethods();
+                    if (methods.isEmpty()) {
+                        endpoints.add("ANY " + path); // a mapping that names no method answers all of them
+                    }
+                    methods.forEach(method -> endpoints.add(method + " " + path));
+                }));
         return endpoints;
     }
 
