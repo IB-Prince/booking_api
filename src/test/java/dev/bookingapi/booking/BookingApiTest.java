@@ -214,6 +214,81 @@ class BookingApiTest {
     }
 
     @Test
+    void listsTheDaysBookingsInOrderIncludingCancelledOnes() {
+        String later = clinic.create(BOOKINGS, booking("14:00", "14:30"));
+        String earlier = clinic.create(BOOKINGS, booking("09:00", "09:30"));
+        clinic.send(POST, later + "/cancel", "").expectStatus().isOk();
+
+        clinic.get(BOOKINGS + "?date=" + MONDAY).expectStatus().isOk().expectBody()
+                .jsonPath("$.length()").isEqualTo(2)
+                .jsonPath("$[0].id").isEqualTo(idOf(earlier))
+                .jsonPath("$[0].customerName").isEqualTo("Amina Khatun")
+                .jsonPath("$[1].id").isEqualTo(idOf(later))
+                .jsonPath("$[1].status").isEqualTo("CANCELLED");
+        expectNoBookings(clinic, "?date=" + MONDAY.plusDays(1));
+        expectNoBookings(clinic, "?date=" + MONDAY.minusDays(1));
+    }
+
+    /** 20:00 UTC on Monday is already Tuesday in Dhaka and still Monday in New York. */
+    @Test
+    void listUsesEachResourcesOwnLocalDate() {
+        String dhaka = bookingAtEightPmUtc("Asia/Dhaka", "TUESDAY", "02:00", "03:00");
+        String newYork = bookingAtEightPmUtc("America/New_York", "MONDAY", "14:00", "17:00");
+
+        clinic.get(BOOKINGS + "?date=" + MONDAY).expectBody()
+                .jsonPath("$.length()").isEqualTo(1).jsonPath("$[0].id").isEqualTo(idOf(newYork));
+        clinic.get(BOOKINGS + "?date=" + MONDAY.plusDays(1)).expectBody()
+                .jsonPath("$.length()").isEqualTo(1).jsonPath("$[0].id").isEqualTo(idOf(dhaka));
+    }
+
+    @Test
+    void listCanBeLimitedToOneResource() {
+        clinic.create(BOOKINGS, booking("10:00", "10:30"));
+        String other = clinic.create("/api/v1/resources", """
+                {"name": "Dr Karim", "timeZone": "UTC", "slotMinutes": 30}""");
+
+        clinic.get(BOOKINGS + "?date=" + MONDAY + "&resourceId=" + doctorId).expectBody()
+                .jsonPath("$.length()").isEqualTo(1);
+        expectNoBookings(clinic, "?date=" + MONDAY + "&resourceId=" + idOf(other));
+        expectProblem(clinic.get(BOOKINGS + "?date=" + MONDAY + "&resourceId=" + UUID.randomUUID()),
+                404, "Resource not found");
+    }
+
+    @Test
+    void listShowsNothingOfAnotherTenant() {
+        clinic.create(BOOKINGS, booking("10:00", "10:30"));
+        expectNoBookings(salon, "?date=" + MONDAY);
+        expectProblem(salon.get(BOOKINGS + "?date=" + MONDAY + "&resourceId=" + doctorId), 404, "Resource not found");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "?date=", "?date=monday", "?date=2027-02-30", "?date=2027-01-04&resourceId=x"})
+    void listNeedsAValidDate(String query) {
+        clinic.get(BOOKINGS + query).expectStatus().isBadRequest();
+    }
+
+    @Test
+    void listCopesWithAbsurdDates() {
+        for (LocalDate date : List.of(LocalDate.MIN, LocalDate.MAX)) {
+            client.get().uri(BOOKINGS + "?date={date}", date).header("X-API-Key", clinic.key()).exchange()
+                    .expectStatus().isOk().expectBody().jsonPath("$.length()").isEqualTo(0);
+        }
+    }
+
+    private String bookingAtEightPmUtc(String timeZone, String day, String opens, String closes) {
+        String resource = clinic.create("/api/v1/resources", """
+                {"name": "Tutor", "timeZone": "%s", "slotMinutes": 30}""".formatted(timeZone));
+        clinic.send(PUT, resource + "/opening-hours", """
+                {"windows": [{"day": "%s", "opens": "%s", "closes": "%s"}]}""".formatted(day, opens, closes))
+                .expectStatus().isOk();
+        return clinic.create(BOOKINGS, booking("20:00", "20:30").replace(doctorId, idOf(resource)));
+    }
+
+    private static void expectNoBookings(Api tenant, String query) {
+        tenant.get(BOOKINGS + query).expectStatus().isOk().expectBody().jsonPath("$.length()").isEqualTo(0);
+    }
+
+    @Test
     void anotherTenantCannotTouchABookingOrBookTheResource() {
         String booking = clinic.create(BOOKINGS, booking("10:00", "10:30"));
 

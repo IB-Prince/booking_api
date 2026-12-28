@@ -24,6 +24,8 @@ interface BookingRepository extends Repository<Booking, UUID> {
               and b.startsAt < :end and b.endsAt > :start""")
     List<Booking> findActiveBetween(UUID tenantId, UUID resourceId, Instant start, Instant end);
 
+    List<Booking> findByTenantIdAndStartsAtBetweenOrderByStartsAtAscIdAsc(UUID tenantId, Instant from, Instant to);
+
     /** Holds the row until the transaction ends, so a reschedule cannot undo a simultaneous cancel. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select b from Booking b where b.tenantId = :tenantId and b.id = :id")

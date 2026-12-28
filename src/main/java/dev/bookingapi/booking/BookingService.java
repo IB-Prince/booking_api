@@ -3,16 +3,21 @@ package dev.bookingapi.booking;
 import dev.bookingapi.booking.SlotsResponse.Slot;
 import dev.bookingapi.resource.Interval;
 import dev.bookingapi.resource.Resource;
+import dev.bookingapi.resource.ResourceResponse;
 import dev.bookingapi.resource.ResourceService;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import org.springframework.core.NestedExceptionUtils;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
@@ -72,6 +77,27 @@ public class BookingService {
     @Transactional(readOnly = true)
     BookingResponse get(UUID tenantId, UUID id) {
         return BookingResponse.from(orNotFound(bookings.findByTenantIdAndId(tenantId, id)));
+    }
+
+    /** Bookings that start on this date in their own resource's time zone, cancelled ones included. */
+    @Transactional(readOnly = true)
+    List<BookingResponse> list(UUID tenantId, LocalDate date, UUID resourceId) {
+        List<ResourceResponse> wanted = resourceId == null
+                ? resources.list(tenantId) : List.of(resources.get(tenantId, resourceId));
+        if (date.getYear() < 1970 || date.getYear() > 9999) {
+            return List.of(); // beyond what the database can compare, and nothing can be booked there
+        }
+        Map<UUID, ZoneId> zones = wanted.stream()
+                .collect(Collectors.toMap(ResourceResponse::id, resource -> ZoneId.of(resource.timeZone())));
+        // A local date lies within a day either side of the UTC date, wherever the resource is.
+        Instant from = date.minusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
+        Instant to = date.plusDays(2).atStartOfDay(ZoneOffset.UTC).toInstant();
+        return bookings.findByTenantIdAndStartsAtBetweenOrderByStartsAtAscIdAsc(tenantId, from, to).stream()
+                .filter(booking -> zones.containsKey(booking.getResourceId()))
+                .filter(booking -> LocalDate.ofInstant(booking.getStartsAt(), zones.get(booking.getResourceId()))
+                        .equals(date))
+                .map(BookingResponse::from)
+                .toList();
     }
 
     BookingResponse reschedule(UUID tenantId, UUID id, RescheduleRequest request) {

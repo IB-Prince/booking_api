@@ -4,7 +4,11 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import java.net.URI;
+import java.time.LocalDate;
+import java.util.List;
 import java.util.UUID;
+import org.springframework.format.annotation.DateTimeFormat;
+import org.springframework.format.annotation.DateTimeFormat.ISO;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -14,6 +18,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -40,6 +45,15 @@ class BookingController {
             return ResponseEntity.ok().header("Idempotency-Replayed", "true").body(created);
         }
         return ResponseEntity.created(URI.create("/api/v1/bookings/" + created.id())).body(created);
+    }
+
+    @GetMapping
+    @Operation(summary = "List one day's bookings", description = """
+            In order of start time, cancelled ones included. The date is a day in each resource's own time zone.""")
+    List<BookingResponse> list(@AuthenticationPrincipal UUID tenantId,
+                               @RequestParam @DateTimeFormat(iso = ISO.DATE) LocalDate date,
+                               @RequestParam(required = false) UUID resourceId) {
+        return service.list(tenantId, date, resourceId);
     }
 
     @GetMapping("/{id}")

@@ -68,7 +68,8 @@ class TenantIsolationTest {
                 "PATCH /api/v1/bookings/{id}", "{" + freeTimes + "}",
                 "POST /api/v1/bookings/{id}/cancel", "");
         // These take no id, so they are checked separately below.
-        List<String> withoutId = List.of("GET /api/v1/resources", "POST /api/v1/resources");
+        List<String> withoutId = List.of(
+                "GET /api/v1/resources", "POST /api/v1/resources", "GET /api/v1/bookings");
 
         var covered = new TreeSet<>(mustBeNotFound.keySet());
         covered.addAll(withoutId);
@@ -90,6 +91,9 @@ class TenantIsolationTest {
                 .expectStatus().isCreated().expectBody(String.class).returnResult().getResponseBody();
         assertThat(intruder.get("/api/v1/resources").expectBody(String.class).returnResult().getResponseBody())
                 .isEqualTo("[" + created + "]");
+
+        assertThat(intruder.get("/api/v1/bookings?date=" + monday).expectBody(String.class).returnResult()
+                .getResponseBody()).isEqualTo("[]");
 
         assertThat(everythingOwned(resourceId)).isEqualTo(before);
     }

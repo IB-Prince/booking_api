@@ -69,8 +69,12 @@ curl -H "X-API-Key: $KEY" -H "Content-Type: application/json" -H "Idempotency-Ke
 | `GET`, `PUT /api/v1/resources/{id}/opening-hours` | Read or replace the week |
 | `GET /api/v1/resources/{id}/slots?date=` | Free slots on a local date |
 | `POST /api/v1/bookings` | Create |
+| `GET /api/v1/bookings?date=` | One local day, optionally for one `resourceId` |
 | `GET`, `PATCH /api/v1/bookings/{id}` | Read, reschedule |
 | `POST /api/v1/bookings/{id}/cancel` | Cancel |
+
+If port 8081 is taken, change `APP_PORT` in `.env`. The database is not opened to your machine. To look inside it, run
+`docker compose exec db psql -U booking`.
 
 Interactive docs are at <http://localhost:8081/swagger-ui.html>, and the health check is at `/actuator/health`.
 
@@ -119,7 +123,6 @@ CONSTRAINT booking_no_overlap EXCLUDE USING gist (
 ## Known limits
 
 - A tenant has one API key, and there is no command to replace a lost or leaked one.
-- There is no endpoint that lists bookings.
 - There is no rate limiting.
 - Opening hours are checked in Java only. Changing them leaves existing bookings in place.
 - A window cannot cross midnight, and one booking cannot span two windows.
