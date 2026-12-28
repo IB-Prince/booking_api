@@ -20,19 +20,19 @@ public class ResourceService {
         this.resources = resources;
     }
 
-    ResourceResponse create(UUID tenantId, ResourceRequest request) {
+    public ResourceResponse create(UUID tenantId, ResourceRequest request) {
         var resource = new Resource(tenantId);
         apply(request, resource);
         return ResourceResponse.from(resources.save(resource));
     }
 
     @Transactional(readOnly = true)
-    List<ResourceResponse> list(UUID tenantId) {
+    public List<ResourceResponse> list(UUID tenantId) {
         return resources.findByTenantIdOrderByNameAscIdAsc(tenantId).stream().map(ResourceResponse::from).toList();
     }
 
     @Transactional(readOnly = true)
-    ResourceResponse get(UUID tenantId, UUID id) {
+    public ResourceResponse get(UUID tenantId, UUID id) {
         return ResourceResponse.from(orNotFound(resources.findByTenantIdAndId(tenantId, id)));
     }
 
@@ -47,7 +47,7 @@ public class ResourceService {
         return WeeklyHours.from(orNotFound(resources.findByTenantIdAndId(tenantId, id)).getOpeningHours());
     }
 
-    WeeklyHours replaceOpeningHours(UUID tenantId, UUID id, WeeklyHours week) {
+    public WeeklyHours replaceOpeningHours(UUID tenantId, UUID id, WeeklyHours week) {
         Resource resource = orNotFound(resources.findForUpdate(tenantId, id));
         List<OpeningHours> hours = week.toOpeningHours();
         rejectInvalidWindows(hours);

@@ -53,6 +53,13 @@ class FoundationTest {
                 .expectBody().jsonPath("$.status").isEqualTo(404);
     }
 
+    @Test
+    void demoIsOffByDefault() {
+        client.get().uri("/demo").exchange().expectStatus().isUnauthorized();
+        client.get().uri("/demo/demo.css").exchange().expectStatus().isUnauthorized();
+        client.get().uri("/webjars/htmx.org/dist/htmx.min.js").exchange().expectStatus().isUnauthorized();
+    }
+
     /** The no-overlap constraint needs btree_gist to compare resource ids inside a GiST index. */
     @Test
     void migrationsInstallBtreeGist() {

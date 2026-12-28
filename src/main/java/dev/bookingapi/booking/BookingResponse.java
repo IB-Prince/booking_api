@@ -3,7 +3,7 @@ package dev.bookingapi.booking;
 import java.time.Instant;
 import java.util.UUID;
 
-record BookingResponse(UUID id, UUID resourceId, Instant startsAt, Instant endsAt, Booking.Status status,
+public record BookingResponse(UUID id, UUID resourceId, Instant startsAt, Instant endsAt, Booking.Status status,
                        String customerName, String customerContact) {
 
     static BookingResponse from(Booking booking) {

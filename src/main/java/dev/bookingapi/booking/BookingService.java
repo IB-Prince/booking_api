@@ -27,7 +27,7 @@ import tools.jackson.databind.json.JsonMapper;
  */
 @Service
 @Transactional
-class BookingService {
+public class BookingService {
 
     private static final String KEY_REUSED = "This Idempotency-Key was already used for a different request.";
     private static final Duration FURTHEST_AHEAD = Duration.ofDays(3653); // ten years
@@ -42,11 +42,11 @@ class BookingService {
         this.json = json;
     }
 
-    record Creation(BookingResponse booking, boolean replayed) {
+    public record Creation(BookingResponse booking, boolean replayed) {
     }
 
     /** With an idempotency key, repeating the same request returns the booking it created the first time. */
-    Creation create(UUID tenantId, BookingRequest request, String idempotencyKey) {
+    public Creation create(UUID tenantId, BookingRequest request, String idempotencyKey) {
         if (idempotencyKey != null && (idempotencyKey.isBlank() || idempotencyKey.length() > 200)) {
             throw problem(HttpStatus.BAD_REQUEST, "Idempotency-Key must have 1 to 200 characters.");
         }
@@ -91,7 +91,7 @@ class BookingService {
     }
 
     @Transactional(readOnly = true)
-    SlotsResponse freeSlots(UUID tenantId, UUID resourceId, LocalDate date) {
+    public SlotsResponse freeSlots(UUID tenantId, UUID resourceId, LocalDate date) {
         Resource resource = resources.find(tenantId, resourceId);
         Instant now = Instant.now();
         // Also keeps absurd dates away from the time zone arithmetic and the database.

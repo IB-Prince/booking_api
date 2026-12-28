@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Book an appointment | Sample Clinic</title>
+    <!-- Show 4xx answers in the page: they carry the message for the visitor. -->
+    <meta name="htmx-config" content='{"allowEval":false,"includeIndicatorStyles":false,"responseHandling":[{"code":"204","swap":false},{"code":"[234]..","swap":true},{"code":"5..","swap":false,"error":true}]}'>
+    <link rel="stylesheet" href="/demo/demo.css" th:href="@{/demo/demo.css}">
+    <script src="/webjars/htmx.org/dist/htmx.min.js" th:src="@{/webjars/htmx.org/dist/htmx.min.js}" defer></script>
+</head>
+<body>
+<main class="card">
+    <header>
+        <p class="clinic">Sample Clinic</p>
+        <h1>Book an appointment</h1>
+        <p class="demo-note">This is a demo. The clinic and its doctors are invented, so please don't enter real details.</p>
+        <noscript><p class="notice problem">This page needs JavaScript to show times and book.</p></noscript>
+    </header>
+
+    <form class="finder" hx-get="/demo/slots" th:attr="hx-get=@{/demo/slots}" hx-target="#booking"
+          hx-trigger="change" hx-sync="this:replace">
+        <label>Doctor
+            <select name="resourceId">
+                <option th:each="d : ${doctors}" th:value="${d.id}" th:text="${d.name}"
+                        th:selected="${d.id == doctor.id}">Doctor</option>
+            </select>
+        </label>
+        <label>Date
+            <input type="date" name="date" required th:value="${date}" th:min="${today}">
+        </label>
+    </form>
+
+    <section id="booking" aria-live="polite">
+        <th:block th:fragment="booking">
+            <p class="notice booked" th:if="${booked}"><strong>Booked</strong> <span th:text="${booked}">details</span></p>
+            <p class="notice problem" role="alert" th:if="${problem}" th:text="${problem}">Problem</p>
+
+            <p class="empty" th:if="${date == null}">Choose a date to see free times.</p>
+            <p class="empty" th:if="${date != null and #lists.isEmpty(slots)}">
+                No free times with <span th:text="${doctor.name}">Doctor</span> on <span th:text="${day}">day</span>.
+                Try another date or doctor.</p>
+
+            <form method="post" th:unless="${#lists.isEmpty(slots)}" th:action="@{/demo/bookings}"
+                  th:attr="hx-post=@{/demo/bookings}" hx-target="#booking" hx-disabled-elt="find button">
+                <input type="hidden" name="resourceId" th:value="${doctor.id}">
+                <input type="hidden" name="date" th:value="${date}">
+                <input type="hidden" name="idempotencyKey" th:value="${idempotencyKey}">
+                <fieldset>
+                    <legend><span th:text="${day}">Day</span>
+                        <small th:text="|${doctor.slotMinutes} minutes, ${doctor.timeZone} time|">Length</small></legend>
+                    <div class="times">
+                        <label class="time" th:each="slot : ${slots}">
+                            <input type="radio" name="startsAt" required th:value="${slot.startsAt}">
+                            <span th:text="${slot.label}">09:00</span>
+                        </label>
+                    </div>
+                </fieldset>
+                <div class="details">
+                    <label>Your name
+                        <input name="customerName" required maxlength="200" autocomplete="name" th:value="${customerName}">
+                    </label>
+                    <label>Phone or email
+                        <input name="customerContact" required maxlength="200" th:value="${customerContact}">
+                    </label>
+                </div>
+                <button type="submit">Book this time</button>
+            </form>
+        </th:block>
+    </section>
+</main>
+</body>
+</html>

@@ -11,9 +11,9 @@ import java.util.Comparator;
 import java.util.List;
 
 /** The whole week, in the resource's own time zone. Used for both the request and the response. */
-record WeeklyHours(@NotNull @Size(max = 100) List<@NotNull @Valid Window> windows) {
+public record WeeklyHours(@NotNull @Size(max = 100) List<@NotNull @Valid Window> windows) {
 
-    record Window(
+    public record Window(
             @NotNull DayOfWeek day,
 
             @NotNull @Pattern(regexp = "([01]\\d|2[0-3]):[0-5]\\d", message = "must be a time from 00:00 to 23:59")

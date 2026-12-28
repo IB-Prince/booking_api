@@ -8,7 +8,7 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
-record ResourceRequest(
+public record ResourceRequest(
         @NotBlank @Size(max = 200)
         @Pattern(regexp = "\\P{Cc}*", message = "must not contain control characters")
         @Schema(example = "Dr Rahman") String name,

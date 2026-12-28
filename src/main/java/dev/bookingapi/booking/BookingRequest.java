@@ -8,7 +8,7 @@ import jakarta.validation.constraints.Size;
 import java.time.Instant;
 import java.util.UUID;
 
-record BookingRequest(
+public record BookingRequest(
         @NotNull UUID resourceId,
 
         @NotNull Instant startsAt,
