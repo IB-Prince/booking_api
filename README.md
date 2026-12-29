@@ -1,74 +1,165 @@
 # Booking API
 
-An appointment service for clinics, salons and tutors that cannot double-book. Many businesses (tenants) share one
-service, and each sees only its own data.
+[![CI](https://github.com/IB-Prince/booking_api/actions/workflows/ci.yml/badge.svg)](https://github.com/IB-Prince/booking_api/actions/workflows/ci.yml)
+
+An appointment service for clinics, salons and tutors that cannot double-book, even when 100 requests for the
+same slot arrive at once.
+
+**Live demo:** <https://bookingapi-production-558170e4.up.railway.app/demo>
+
+The clinic is invented, and its bookings are deleted every night. Please don't enter real details.
+
+![The demo booking page, confirming a booking](docs/demo.png)
 
 Built with Java 21, Spring Boot 4.2, PostgreSQL 18, Flyway, Thymeleaf and htmx.
 
-![The demo booking page after a booking](docs/demo.png)
+## The problem
 
-## What it does
+Two people open the same doctor's page and both see 10:00 as free. Both press "Book". If the software
+first checks that the slot is free and then saves the booking, both checks can pass before either booking is saved, and
+two people arrive at 10:00.
 
-- Each tenant signs in with an API key. Only a SHA-256 hash of the key is stored.
-- Tenants manage resources (a doctor, chair or tutor) and weekly opening hours in the resource's own time zone.
-- It lists free slots for a date, including on days when the clocks change.
-- It creates, reschedules and cancels bookings.
-- An `Idempotency-Key` header makes it safe to retry a booking request.
+This service makes that impossible. It also handles the problems around it:
 
-## Try the demo
+- **Many businesses, one service.** Each business (a tenant) has its own API key and sees only its own data.
+- **Unreliable networks.** An `Idempotency-Key` header makes it safe to send the same booking request again.
+- **Clock changes.** Opening hours are kept in local time and bookings in UTC, so slots are right on days when the
+  clocks change.
+
+## Architecture
+
+One Spring Boot application and one PostgreSQL database.
+
+```mermaid
+flowchart LR
+    client["API client"] -->|"X-API-Key"| filter["API key check<br/>finds the tenant"]
+    browser["Browser"] --> demo["Demo page<br/>only with the demo profile"]
+
+    subgraph app["Spring Boot application"]
+        filter --> controllers["REST controllers"]
+        controllers --> services["Booking and resource services<br/>opening hours, time zones, idempotency"]
+        demo --> services
+    end
+
+    services -->|"lock the resource, then insert"| db[("PostgreSQL<br/>refuses overlapping bookings")]
+```
+
+The code is organised by feature: [`tenant`](src/main/java/dev/bookingapi/tenant),
+[`resource`](src/main/java/dev/bookingapi/resource), [`booking`](src/main/java/dev/bookingapi/booking) and
+[`demo`](src/main/java/dev/bookingapi/demo).
+
+## The hardest decision: let the database say no
+
+Java never asks "is this slot free?" before booking. It tries to insert, and
+[a PostgreSQL constraint](src/main/resources/db/migration/V4__create_booking.sql) refuses any overlap:
+
+```sql
+CONSTRAINT booking_no_overlap EXCLUDE USING gist (
+    resource_id WITH =,
+    tstzrange(starts_at, ends_at, '[)') WITH &&
+) WHERE (status <> 'CANCELLED')
+```
+
+The rule holds however many copies of the application run, and even for SQL typed by hand. `[)` leaves out the end time,
+so back-to-back bookings are allowed. The API turns a refusal into a `409`.
+
+**What it costs**
+
+- The service depends on PostgreSQL and its `btree_gist` extension, so the tests need a real PostgreSQL too.
+- Simultaneous inserts can deadlock on such a constraint. To avoid that, the service locks the resource row first, so
+  bookings for one doctor are written one at a time. Different doctors do not wait for each other.
+- A request that waits more than 2 seconds for a lock gets a `503` and can try again.
+
+## How the tests prove it
+
+[One test](src/test/java/dev/bookingapi/booking/BookingApiTest.java) sends 100 HTTP requests for the same slot at the
+same moment, to the real application and a real PostgreSQL. It runs on every push.
+
+| | Booked (`201`) | Refused (`409`) |
+|---|---|---|
+| As built | 1 | 99 |
+| With the constraint removed, run by hand | 100 | 0 |
+
+The second row matters most: it shows that the test can fail, and that the constraint is what prevents double booking.
+
+Another test calls every `/api` endpoint that takes an id with another tenant's key, and fails if a new endpoint is not
+covered.
+
+## Run it
 
 You need Docker.
 
 ```bash
-cp .env.example .env     # then set DB_PASSWORD, and SPRING_PROFILES_ACTIVE=demo
-docker compose up --build
+git clone https://github.com/IB-Prince/booking_api.git && cd booking_api
 ```
 
-Open <http://localhost:8081/demo>. The sample clinic and its doctors are invented.
+```bash
+cp .env.example .env && SPRING_PROFILES_ACTIVE=demo docker compose up --build
+```
 
-The demo page has no login, so anyone who can open it can book in the sample clinic. Leave
-`SPRING_PROFILES_ACTIVE` empty anywhere real; the page then does not exist.
+Then open <http://localhost:8081/demo>. The clinic and its doctors are invented, and its bookings are deleted
+every night and each time the app starts. The demo page has no login, so leave the `demo` profile off anywhere real.
+
+To run the tests you need Java 21, Maven 3.6.3 or later, and Docker:
+
+```bash
+mvn verify
+```
 
 ## Use the API
 
-Create a tenant. This prints its id and its API key. The key is shown once and cannot be recovered.
+These examples use Bash and `jq`, and the Linux version of `date`. With the service running, open a second terminal in
+the same folder and create a tenant. Its key is shown only once, so this keeps it in a variable:
 
 ```bash
-docker compose run --rm app --create-tenant="My Clinic"
+KEY=$(docker compose run --rm -T app --create-tenant="My Clinic" | grep -o 'bk_.*')
 ```
 
-If a key is lost or leaked, replace it. The old key stops working at once.
+Add a doctor who works on Mondays, then list the free slots:
 
 ```bash
-docker compose run --rm app --replace-key=<tenant id>
-# To look up an id:
-docker compose exec db psql -U booking -c "select id, name from tenant"
-```
-
-Then, with a key (the `date` command below is the Linux version):
-
-```bash
-KEY=bk_...
 API=http://localhost:8081/api/v1
+HEADERS=(-H "X-API-Key: $KEY" -H "Content-Type: application/json")
 MONDAY=$(date -d "next monday" +%F)
 
-# Add a doctor, and copy the "id" from the answer
-curl -H "X-API-Key: $KEY" -H "Content-Type: application/json" $API/resources \
-  -d '{"name": "Dr Rahman", "timeZone": "Asia/Dhaka", "slotMinutes": 30}'
-ID=...
+ID=$(curl -s "${HEADERS[@]}" $API/resources \
+  -d '{"name": "Dr Rahman", "timeZone": "Asia/Dhaka", "slotMinutes": 30}' | jq -r .id)
 
-# Set the opening hours for the whole week
-curl -X PUT -H "X-API-Key: $KEY" -H "Content-Type: application/json" $API/resources/$ID/opening-hours \
-  -d '{"windows": [{"day": "MONDAY", "opens": "09:00", "closes": "17:00"}]}'
+curl -s "${HEADERS[@]}" -X PUT $API/resources/$ID/opening-hours \
+  -d '{"windows": [{"day": "MONDAY", "opens": "09:00", "closes": "17:00"}]}' | jq
 
-# List free slots
-curl -H "X-API-Key: $KEY" "$API/resources/$ID/slots?date=$MONDAY"
-
-# Book one. Send the same request again and you get the same booking back.
-curl -H "X-API-Key: $KEY" -H "Content-Type: application/json" -H "Idempotency-Key: order-1" $API/bookings \
-  -d "{\"resourceId\": \"$ID\", \"startsAt\": \"${MONDAY}T10:00:00+06:00\", \"endsAt\": \"${MONDAY}T10:30:00+06:00\",
-       \"customerName\": \"Test Customer\", \"customerContact\": \"test@example.com\"}"
+curl -s "${HEADERS[@]}" "$API/resources/$ID/slots?date=$MONDAY" | jq
 ```
+
+Book 10:00:
+
+```bash
+BOOKING='{"resourceId": "'$ID'", "startsAt": "'$MONDAY'T10:00:00+06:00", "endsAt": "'$MONDAY'T10:30:00+06:00",
+  "customerName": "Test Customer", "customerContact": "test@example.com"}'
+
+curl -s "${HEADERS[@]}" -H "Idempotency-Key: order-1" $API/bookings -d "$BOOKING" | jq
+```
+
+Send that last command again and you get the same booking back, not a second one. Without the key it counts as a new
+request, and is refused:
+
+```bash
+curl -s "${HEADERS[@]}" $API/bookings -d "$BOOKING" | jq
+```
+
+```json
+{
+  "detail": "This time is already booked. Choose another slot.",
+  "status": 409,
+  "title": "Conflict"
+}
+```
+
+Interactive docs are at <http://localhost:8081/swagger-ui.html>, and the health check is at
+<http://localhost:8081/actuator/health>.
+
+<details>
+<summary>All endpoints, error codes and replacing a lost key</summary>
 
 | Method and path | Purpose |
 |---|---|
@@ -81,12 +172,7 @@ curl -H "X-API-Key: $KEY" -H "Content-Type: application/json" -H "Idempotency-Ke
 | `GET`, `PATCH /api/v1/bookings/{id}` | Read, reschedule |
 | `POST /api/v1/bookings/{id}/cancel` | Cancel |
 
-If port 8081 is taken, change `APP_PORT` in `.env`. The database is not opened to your machine. To look inside it, run
-`docker compose exec db psql -U booking`.
-
-Interactive docs are at <http://localhost:8081/swagger-ui.html>, and the health check is at `/actuator/health`.
-
-Errors use the RFC 9457 problem details format:
+Errors use the RFC 9457 problem details format.
 
 | Status | Meaning |
 |---|---|
@@ -98,58 +184,39 @@ Errors use the RFC 9457 problem details format:
 | 500 | A fault in the service. The cause is logged, not returned |
 | 503 | The database is busy, or a lock took more than 2 seconds. Try again, with the same `Idempotency-Key` for a booking |
 
-## How double booking is prevented
+If a key is lost or leaked, find the tenant's id and replace the key. The old one stops working at once.
 
-PostgreSQL makes the decision, not Java:
-
-```sql
-CONSTRAINT booking_no_overlap EXCLUDE USING gist (
-    resource_id WITH =,
-    tstzrange(starts_at, ends_at, '[)') WITH &&
-) WHERE (status <> 'CANCELLED')
+```bash
+docker compose exec db psql -U booking -c "select id, name from tenant"
 ```
 
-- `[)` leaves out the end time, so back-to-back bookings are allowed.
-- Java never checks "is it free?" first. Two requests could both pass such a check and then both book.
-- The service locks the resource row before writing. This is not what prevents double bookings. It prevents
-  deadlocks, which PostgreSQL can report when several inserts hit an exclusion constraint at once.
+```bash
+docker compose run --rm app --replace-key=<tenant id>
+```
 
-**What we measured**
+If port 8081 is taken, change `APP_PORT` in `.env`.
 
-- 100 simultaneous HTTP requests for one slot: 1 booking and 99 `409` answers. This runs as a test on every push.
-- The same test with the constraint removed, run once by hand: all 100 requests succeeded.
-- 10 database clients racing for the same 150 slots: 14 deadlocks without the row lock, none with it. This was a
-  single manual run, and the number will vary.
-
-## Other design decisions
-
-- **Tenant isolation:** the tenant comes only from the API key, every query includes it, and a foreign key ties each
-  booking to a resource of the same tenant. One test calls every endpoint with another tenant's key, and fails if a
-  new endpoint is not covered.
-- **Daylight saving:** times are stored in UTC and opening hours in local time. An opening time skipped by the clocks
-  becomes the moment they change. When an hour happens twice, the window covers both.
-- **Privacy:** customer names and contact details are kept out of the logs.
+</details>
 
 ## Known limits
 
+**Security and operations**
+
+- Only the `demo` profile limits how often each visitor can call the service. Without it there is no rate limiting, so
+  one very busy tenant can slow down the others.
 - A tenant has one API key. Replacing it cuts off every program still using the old one, with no overlap period.
-- There is no rate limiting.
-- The app connects to PostgreSQL as a superuser. A real deployment should give it a role with fewer rights.
-- If two people edit the same resource or its opening hours at once, the last save wins without a warning.
-- The rule that a started booking cannot be changed is checked in Java only, because it depends on the current time.
-- Opening hours are checked in Java only. Changing them leaves existing bookings in place.
-- A window cannot cross midnight, and one booking cannot span two windows.
-- Bookings can be any length, so they can leave gaps shorter than a slot.
+- With Docker Compose, the app connects to PostgreSQL as a superuser. The live demo uses a role with fewer rights, and
+  so should any real deployment.
 - Idempotency keys do not expire.
 
-## Run the tests
+**Booking rules**
 
-You need Java 21, Maven 3.6.3 or later, and Docker. The tests start a real PostgreSQL with Testcontainers.
-
-```bash
-mvn verify
-```
+- Opening hours are checked in Java only. Changing them leaves existing bookings in place.
+- The rule that a started booking cannot be changed is also in Java only, because it depends on the current time.
+- If two people edit the same resource or its opening hours at once, the last save wins without a warning.
+- A window cannot cross midnight, and one booking cannot span two windows.
+- Bookings can be any length, so they can leave gaps shorter than a slot.
 
 ## Licence
 
-See [LICENSE](LICENSE).
+[MIT](LICENSE)
