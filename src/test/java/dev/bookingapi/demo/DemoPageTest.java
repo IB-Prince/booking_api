@@ -18,6 +18,7 @@ import java.time.ZoneOffset;
 import java.time.temporal.TemporalAdjusters;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.UUID;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeEach;
@@ -146,6 +147,38 @@ class DemoPageTest {
         assertThat(jdbc.queryForObject(count, Integer.class)).isEqualTo(before).isEqualTo(3);
     }
 
+    @Test
+    void tooManyBookingAttemptsAreRefusedInWordsBeforeAnyOtherCheck() throws Exception {
+        var visitor = new Visitor();
+        String form = visitor.openSlots();
+        for (int i = 0; i < 10; i++) {
+            assertThat(visitor.book(form, Map.of("_csrf", "forged")).statusCode()).isEqualTo(403);
+        }
+
+        var refused = visitor.book(form, Map.of("_csrf", "forged"));
+
+        assertThat(refused.statusCode()).isEqualTo(429);
+        assertThat(refused.headers().firstValue("Content-Type").orElse("")).startsWith("text/html");
+        assertThat(refused.body()).contains("role=\"alert\"", "Too many requests");
+        assertThat(new Visitor().get("/demo").statusCode()).isEqualTo(200);
+    }
+
+    @Test
+    void tooManyApiRequestsGetAProblemResponseButHealthStillAnswers() throws Exception {
+        var visitor = new Visitor();
+        for (int i = 0; i < 60; i++) {
+            assertThat(visitor.get("/api/v1/resources").statusCode()).isEqualTo(401);
+        }
+
+        var refused = visitor.get("/api/v1/resources");
+
+        assertThat(refused.statusCode()).isEqualTo(429);
+        assertThat(refused.headers().firstValue("Content-Type").orElse("")).startsWith("application/problem+json");
+        assertThat(refused.headers().firstValueAsLong("Retry-After").orElse(0)).isBetween(1L, 60L);
+        assertThat(refused.body()).contains("\"status\":429", "\"title\":\"Too Many Requests\"");
+        assertThat(visitor.get("/actuator/health").statusCode()).isEqualTo(200);
+    }
+
     private int bookingCount() {
         return jdbc.queryForObject("select count(*) from booking", Integer.class);
     }
@@ -160,13 +193,14 @@ class DemoPageTest {
         return matcher.group(1);
     }
 
-    /** One browser with its own cookies. */
+    /** One browser with its own cookies and address, so each has its own rate limit. */
     private class Visitor {
 
+        private final String address = UUID.randomUUID().toString();
         private final HttpClient http = HttpClient.newBuilder().cookieHandler(new CookieManager()).build();
 
         HttpResponse<String> get(String path) throws Exception {
-            return http.send(HttpRequest.newBuilder(uri(path)).build(), HttpResponse.BodyHandlers.ofString());
+            return http.send(HttpRequest.newBuilder(uri(path)).header("X-Real-IP", address).build(), HttpResponse.BodyHandlers.ofString());
         }
 
         String openSlots() throws Exception {
@@ -187,6 +221,7 @@ class DemoPageTest {
                     .collect(Collectors.joining("&"));
             return http.send(HttpRequest.newBuilder(uri("/demo/bookings"))
                     .header("Content-Type", "application/x-www-form-urlencoded")
+                    .header("X-Real-IP", address)
                     .POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
         }
 
