@@ -58,10 +58,12 @@
                 </fieldset>
                 <div class="details">
                     <label>Your name
-                        <input name="customerName" required maxlength="200" autocomplete="name" th:value="${customerName}">
+                        <input name="customerName" required maxlength="200" autocomplete="off"
+                               th:value="${customerName ?: 'Sample Visitor'}">
                     </label>
                     <label>Phone or email
-                        <input name="customerContact" required maxlength="200" th:value="${customerContact}">
+                        <input name="customerContact" required maxlength="200" autocomplete="off"
+                               th:value="${customerContact ?: 'visitor@example.com'}">
                     </label>
                 </div>
                 <button type="submit">Book this time</button>

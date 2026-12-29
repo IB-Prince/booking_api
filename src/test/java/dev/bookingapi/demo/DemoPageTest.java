@@ -248,6 +248,16 @@ class DemoPageTest {
         });
     }
 
+    @Test
+    void formOffersSampleDetailsInsteadOfTheVisitorsOwn() throws Exception {
+        String page = new Visitor().get("/demo").body();
+
+        assertThat(find(page, "(<input name=\"customerName\"[^>]*>)"))
+                .contains("value=\"Sample Visitor\"", "autocomplete=\"off\"");
+        assertThat(find(page, "(<input name=\"customerContact\"[^>]*>)"))
+                .contains("value=\"visitor@example.com\"", "autocomplete=\"off\"");
+    }
+
     private int bookingCount() {
         return jdbc.queryForObject("select count(*) from booking", Integer.class);
     }
