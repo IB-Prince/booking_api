@@ -13,7 +13,10 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.DayOfWeek;
+import java.time.Duration;
 import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.temporal.TemporalAdjusters;
 import java.util.LinkedHashMap;
@@ -25,8 +28,17 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.ApplicationRunner;
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.ApplicationContext;
+import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.http.HttpMethod;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.config.CronTask;
+import org.springframework.scheduling.config.ScheduledTask;
+import org.springframework.scheduling.config.ScheduledTaskHolder;
+import org.springframework.scheduling.support.SimpleTriggerContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.client.RestTestClient;
 
@@ -51,6 +63,12 @@ class DemoPageTest {
 
     @Autowired
     RestTestClient client;
+
+    @Autowired
+    DemoReset reset;
+
+    @Autowired
+    ApplicationContext context;
 
     String doctorId;
 
@@ -177,6 +195,57 @@ class DemoPageTest {
         assertThat(refused.headers().firstValueAsLong("Retry-After").orElse(0)).isBetween(1L, 60L);
         assertThat(refused.body()).contains("\"status\":429", "\"title\":\"Too Many Requests\"");
         assertThat(visitor.get("/actuator/health").statusCode()).isEqualTo(200);
+    }
+
+    @Test
+    void resetDeletesTheClinicsBookingsAndNothingElse() throws Exception {
+        String doctors = "select count(*) from resource where tenant_id = '" + DemoData.CLINIC + "'";
+        var realTenant = new Api(client, tenants.create("Real tenant"));
+        String resource = realTenant.create("/api/v1/resources", """
+                {"name": "Real doctor", "timeZone": "UTC", "slotMinutes": 30}""");
+        realTenant.send(HttpMethod.PUT, resource + "/opening-hours", """
+                {"windows": [{"day": "MONDAY", "opens": "09:00", "closes": "17:00"}]}""").expectStatus().isOk();
+        String realBooking = realTenant.create("/api/v1/bookings", """
+                {"resourceId": "%s", "startsAt": "%sT10:00:00Z", "endsAt": "%sT10:30:00Z",
+                 "customerName": "Test Customer", "customerContact": "test@example.com"}"""
+                .formatted(resource.substring(resource.lastIndexOf('/') + 1), MONDAY, MONDAY));
+        var visitor = new Visitor();
+        String form = visitor.openSlots();
+        assertThat(visitor.book(form, Map.of()).statusCode()).isEqualTo(200);
+        assertThat(bookingCount()).isEqualTo(2);
+
+        reset.deleteBookings();
+
+        assertThat(bookingCount()).isEqualTo(1);
+        realTenant.get(realBooking).expectStatus().isOk();
+        assertThat(jdbc.queryForObject(doctors, Integer.class)).isEqualTo(3);
+        assertThat(visitor.openSlots()).contains("value=\"" + firstSlot(form) + "\"");
+    }
+
+    @Test
+    void resetRunsWhenTheApplicationStarts() throws Exception {
+        var visitor = new Visitor();
+        visitor.book(visitor.openSlots(), Map.of());
+        assertThat(bookingCount()).isEqualTo(1);
+
+        context.publishEvent(new ApplicationReadyEvent(
+                new SpringApplication(), new String[0], (ConfigurableApplicationContext) context, Duration.ZERO));
+
+        assertThat(bookingCount()).isZero();
+    }
+
+    @Test
+    void resetIsScheduledForMidnightAtTheClinic() {
+        var triggers = context.getBeansOfType(ScheduledTaskHolder.class).values().stream()
+                .flatMap(holder -> holder.getScheduledTasks().stream())
+                .map(ScheduledTask::getTask).filter(CronTask.class::isInstance)
+                .map(task -> ((CronTask) task).getTrigger()).toList();
+
+        assertThat(triggers).singleElement().satisfies(trigger -> {
+            var next = trigger.nextExecution(new SimpleTriggerContext()).atZone(ZoneId.of("Asia/Dhaka"));
+            assertThat(next.toLocalTime()).isEqualTo(LocalTime.MIDNIGHT);
+            assertThat(next.toLocalDate()).isEqualTo(LocalDate.now(ZoneId.of("Asia/Dhaka")).plusDays(1));
+        });
     }
 
     private int bookingCount() {
